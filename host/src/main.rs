@@ -2,7 +2,7 @@
 //!
 //!   拡張 ──stdin──▶ hello | ping { nonce, seconds } | bt_local | bt_paired | bt_probe { address }        (1 通だけ)
 //!   拡張 ◀─stdout── hello { version } | ping_result { started_at, responses } | bt_local_result { address, name }
-//!                   | bt_paired_result { devices } | bt_probe_result { reachable, ms } | error { message }
+//!                   | bt_paired_result { devices } | bt_probe_result { reachable, ms, services } | error { message }
 //!
 //! 答えを 1 通書いたら終わる。Bluetooth を使う間 (hello 以外) に拡張が切った (stdin が閉じた) ら、待たずに終わる (呼びかけも止まる)。
 //! 判定はしない: "ALCP" で始まる応答を受けた順にそのまま返す。秒数も毎回拡張 (画面) から受け取る。

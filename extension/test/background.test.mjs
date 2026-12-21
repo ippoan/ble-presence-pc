@@ -200,9 +200,10 @@ test('bt_* 成功: host に 1 通頼み、答えの欄を返して切る', async
     [{ type: 'bt_local' }, { address: '01:02:03:04:05:06', name: 'MY-PC' }],
     [{ type: 'bt_paired' }, { devices }],
     [{ type: 'bt_paired' }, { devices: [] }],
-    [BT[2], { reachable: true, ms: 812 }],
+    [BT[2], { reachable: true, ms: 812, services: 7 }],
     // 届かないのは失敗ではない
-    [BT[2], { reachable: false, ms: 7700 }],
+    [BT[2], { reachable: false, ms: 5200, services: 0 }],
+    [BT[2], { reachable: false, ms: 10_000, services: null }],
   ];
   for (const [msg, result] of cases) {
     const p = ask(msg);
@@ -220,7 +221,7 @@ test('bt_probe: address は大文字にそろえて渡す', async () => {
   const p = ask({ type: 'bt_probe', address: 'aa:bb:cc:dd:ee:0f' });
   await tick();
   assert.deepEqual(ports[0].sent, [{ type: 'bt_probe', address: 'AA:BB:CC:DD:EE:0F' }]);
-  ports[0].onMessage.emit({ type: 'bt_probe_result', reachable: true, ms: 1 });
+  ports[0].onMessage.emit({ type: 'bt_probe_result', reachable: true, ms: 1, services: 1 });
   assert.equal((await p).ok, true);
 });
 
