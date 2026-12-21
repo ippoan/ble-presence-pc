@@ -224,6 +224,24 @@ pub fn parse_address(s: &str) -> Result<u64, String> {
         .ok_or_else(|| "address は AA:BB:CC:DD:EE:FF の形で指定してください".into())
 }
 
+/// 1 台ずつ読んだ結果 → 返す一覧。読めない機器は除くが、在るのに 1 台も読めなければ「機器が無い」と取り違えないよう Err
+pub fn readable_devices(read: Vec<Result<Device, String>>) -> Result<Vec<Device>, String> {
+    let mut devices = Vec::new();
+    let mut error = None;
+    for r in read {
+        match r {
+            Ok(d) => devices.push(d),
+            Err(e) => error = error.or(Some(e)),
+        }
+    }
+    match error {
+        Some(e) if devices.is_empty() => {
+            Err(format!("ペアリング済みの機器を読めませんでした: {e}"))
+        }
+        _ => Ok(devices),
+    }
+}
+
 /// ペアリング済みの一覧に在るか
 pub fn is_paired(devices: &[Device], address: u64) -> bool {
     let address = format_address(address);
@@ -651,6 +669,30 @@ mod tests {
         assert!(is_paired(&devices, 0xA1B2_C3D4_E5F6));
         assert!(!is_paired(&devices, 0xA1B2_C3D4_E5F7));
         assert!(!is_paired(&[], 0xA1B2_C3D4_E5F6));
+    }
+
+    #[test]
+    fn unreadable_devices_are_error_only_when_none_is_readable() {
+        let d = |name: &str| Device {
+            address: "A1:B2:C3:D4:E5:F6".into(),
+            name: name.into(),
+        };
+        // 1 台もペアリングしていないのは失敗ではない
+        assert_eq!(readable_devices(vec![]), Ok(vec![]));
+        assert_eq!(
+            readable_devices(vec![Ok(d("a")), Ok(d("b"))]),
+            Ok(vec![d("a"), d("b")])
+        );
+        // 一部だけ読めないなら、読めた分を返す
+        assert_eq!(
+            readable_devices(vec![Err("x".into()), Ok(d("b"))]),
+            Ok(vec![d("b")])
+        );
+        // 全部読めないなら最初の理由
+        assert_eq!(
+            readable_devices(vec![Err("x".into()), Err("y".into())]),
+            Err("ペアリング済みの機器を読めませんでした: x".into())
+        );
     }
 
     #[test]

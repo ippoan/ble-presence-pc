@@ -48,7 +48,10 @@ Chrome を使う Windows のユーザーで行う (管理者権限は要らな�
 - `bt_*` の失敗も `{ ok: false, error: "<日本語>" }`。`address` は大文字で返し、受けるときは大文字・小文字どちらもよい
 - `bt_probe` は Classic の SDP の問い合わせ (キャッシュを使わない) に答えたかだけを見る。携帯が答えないのは `reachable: false`。
   Windows は携帯が答えなくても「成功・サービス 0 件」を返すので、1 件以上見つかったときだけ `true`。`services` はその件数 (切り分け用。時間切れなどで読めなければ `null`)
-  PC の Bluetooth がオフ・ペアリングされていない機器 (「ペアリングされていない機器です」) などは `ok: false`
+  ペアリングされていない機器 (「ペアリングされていない機器です」) などは `ok: false`
+- PC の Bluetooth がオフのとき、`bt_*` は 3 つとも `ok: false` (「Bluetooth がオフです」)
+- `bt_paired` の `devices: []` は、ペアリング済みの機器が 1 台も無いときだけ。一部の機器を読めなければ読めた分だけを返し、
+  在るのに 1 台も読めなければ `ok: false`
 - 失敗の例: 「Bluetooth がオフです」「この PC には Bluetooth がありません」「この OS では使えません」「host が見つかりません。インストーラを入れてください」
 
 ### 拡張 ↔ host (native messaging `org.ippoan.ble_presence`。4 バイトの長さ + UTF-8 JSON)
