@@ -19,7 +19,7 @@ pub const RESPONSE_MAGIC: &[u8; 4] = b"ALCP";
 pub const SECONDS_MIN: u64 = 1;
 pub const SECONDS_MAX: u64 = 60;
 
-/// 拡張から来るのは hello か ping の 1 通だけなので小さくてよい
+/// 拡張から来るのは小さな依頼 1 通だけなので小さくてよい
 const MAX_IN: usize = 64 * 1024;
 
 /// 拡張 → host の依頼 (検査済み)
@@ -31,6 +31,18 @@ pub enum Request {
         nonce: [u8; 8],
         seconds: u32,
     },
+    Bt(BtRequest),
+}
+
+/// Classic の Bluetooth の依頼 (検査済み)
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BtRequest {
+    /// この PC の既定のアダプタ
+    Local,
+    /// ペアリング済みの機器の一覧
+    Paired,
+    /// ペアリング済みの機器を 1 回呼び出す。`address` は下位 48 ビット
+    Probe { address: u64 },
 }
 
 /// host → 拡張の答え
@@ -44,9 +56,28 @@ pub enum Out {
         started_at: String,
         responses: Vec<Response>,
     },
+    BtLocalResult {
+        address: String,
+        name: String,
+    },
+    BtPairedResult {
+        devices: Vec<Device>,
+    },
+    BtProbeResult {
+        reachable: bool,
+        ms: u64,
+    },
     Error {
         message: String,
     },
+}
+
+/// ペアリング済みの機器 1 台
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Device {
+    /// `AA:BB:CC:DD:EE:FF`
+    pub address: String,
+    pub name: String,
 }
 
 /// 受けた応答 1 件。受けたものをそのまま返す (重複も全部)
@@ -104,6 +135,16 @@ pub fn parse_request(body: &[u8]) -> Result<Request, String> {
             let nonce = parse_nonce(nonce)?;
             let seconds = parse_seconds(v.get("seconds"))?;
             Ok(Request::Ping { nonce, seconds })
+        }
+        Some("bt_local") => Ok(Request::Bt(BtRequest::Local)),
+        Some("bt_paired") => Ok(Request::Bt(BtRequest::Paired)),
+        Some("bt_probe") => {
+            let address = v
+                .get("address")
+                .and_then(Value::as_str)
+                .ok_or("address がありません")?;
+            let address = parse_address(address)?;
+            Ok(Request::Bt(BtRequest::Probe { address }))
         }
         _ => Err("知らない依頼です".into()),
     }
@@ -169,6 +210,24 @@ pub fn format_address(addr: u64) -> String {
         .join(":")
 }
 
+/// `AA:BB:CC:DD:EE:FF` (大文字・小文字どちらも) → 下位 48 ビット
+pub fn parse_address(s: &str) -> Result<u64, String> {
+    let parts: Vec<&str> = s.split(':').collect();
+    let ok = parts.len() == 6
+        && parts
+            .iter()
+            .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()));
+    ok.then(|| u64::from_str_radix(&parts.concat(), 16).ok())
+        .flatten()
+        .ok_or_else(|| "address は AA:BB:CC:DD:EE:FF の形で指定してください".into())
+}
+
+/// ペアリング済みの一覧に在るか
+pub fn is_paired(devices: &[Device], address: u64) -> bool {
+    let address = format_address(address);
+    devices.iter().any(|d| d.address == address)
+}
+
 /// 小文字の 16 進
 pub fn hex(b: &[u8]) -> String {
     b.iter().map(|x| format!("{x:02x}")).collect()
@@ -206,8 +265,18 @@ fn civil_from_days(z: i64) -> (i64, u32, u32) {
 /// BLE の呼びかけと受信の結果: (呼びかけ開始の時刻, 受けた応答)
 pub type PingOutcome = Result<(SystemTime, Vec<Response>), String>;
 
-/// 依頼 1 通 → 答え 1 通。BLE は `ping` に任せる (Windows は WinRT、ほかは「使えません」、テストは偽物)
-pub fn handle(body: &[u8], version: &str, ping: impl FnOnce(&[u8; 8], u32) -> PingOutcome) -> Out {
+/// 呼び出す機器がペアリング済みの一覧に無いとき
+pub const NOT_PAIRED: &str = "ペアリングされていない機器です";
+/// Classic の Bluetooth の結果 (答えの `Out::Bt…Result` か、日本語の理由)
+pub type BtOutcome = Result<Out, String>;
+
+/// 依頼 1 通 → 答え 1 通。BLE は `ping`、Classic は `bt` に任せる (Windows は WinRT、ほかは「使えません」、テストは偽物)
+pub fn handle(
+    body: &[u8],
+    version: &str,
+    ping: impl FnOnce(&[u8; 8], u32) -> PingOutcome,
+    bt: impl FnOnce(&BtRequest) -> BtOutcome,
+) -> Out {
     match parse_request(body) {
         Ok(Request::Hello) => Out::Hello {
             version: version.into(),
@@ -219,6 +288,7 @@ pub fn handle(body: &[u8], version: &str, ping: impl FnOnce(&[u8; 8], u32) -> Pi
             },
             Err(message) => Out::Error { message },
         },
+        Ok(Request::Bt(req)) => bt(&req).unwrap_or_else(|message| Out::Error { message }),
         Err(message) => Out::Error { message },
     }
 }
@@ -228,6 +298,10 @@ mod tests {
     use super::*;
     use serde_json::json;
     use std::time::Duration;
+
+    fn no_bt(_: &BtRequest) -> BtOutcome {
+        unreachable!()
+    }
 
     fn frame(v: &Value) -> Vec<u8> {
         let body = serde_json::to_vec(v).unwrap();
@@ -446,7 +520,12 @@ mod tests {
 
     #[test]
     fn handle_hello() {
-        let out = handle(br#"{"type":"hello"}"#, "0.0.1", |_, _| unreachable!());
+        let out = handle(
+            br#"{"type":"hello"}"#,
+            "0.0.1",
+            |_, _| unreachable!(),
+            no_bt,
+        );
         assert_eq!(
             out,
             Out::Hello {
@@ -473,6 +552,7 @@ mod tests {
                 assert_eq!(seconds, 7);
                 Ok((started, vec![r2.clone(), r2]))
             },
+            no_bt,
         );
         assert_eq!(
             out,
@@ -489,6 +569,7 @@ mod tests {
             br#"{"type":"ping","nonce":"0011223344556677","seconds":5}"#,
             "0.0.1",
             |_, _| Err("Bluetooth がオフです".into()),
+            no_bt,
         );
         assert_eq!(
             out,
@@ -501,6 +582,141 @@ mod tests {
             br#"{"type":"ping","nonce":"0011223344556677","seconds":0}"#,
             "0.0.1",
             |_, _| unreachable!(),
+            no_bt,
+        );
+        assert!(matches!(out, Out::Error { .. }));
+    }
+
+    #[test]
+    fn parses_bt_requests() {
+        assert_eq!(
+            parse_request(br#"{"type":"bt_local"}"#),
+            Ok(Request::Bt(BtRequest::Local))
+        );
+        assert_eq!(
+            parse_request(br#"{"type":"bt_paired"}"#),
+            Ok(Request::Bt(BtRequest::Paired))
+        );
+        for address in ["A1:B2:C3:D4:E5:F6", "a1:b2:c3:d4:e5:f6"] {
+            assert_eq!(
+                parse_request(
+                    json!({"type": "bt_probe", "address": address})
+                        .to_string()
+                        .as_bytes()
+                ),
+                Ok(Request::Bt(BtRequest::Probe {
+                    address: 0xA1B2_C3D4_E5F6
+                }))
+            );
+        }
+    }
+
+    #[test]
+    fn address_rejects_bad_values() {
+        for bad in [
+            "",
+            "A1B2C3D4E5F6",
+            "A1-B2-C3-D4-E5-F6",
+            "A1:B2:C3:D4:E5",
+            "A1:B2:C3:D4:E5:F6:07",
+            "A1:B2:C3:D4:E5:G6",
+            "A1:B2:C3:D4:E5:+6",
+            "A1:B2:C3:D4:E5F:6",
+            " A1:B2:C3:D4:E5:F6",
+            "A1:B2:C3:D4:E5:６",
+        ] {
+            assert!(parse_address(bad).is_err(), "{bad:?}");
+        }
+        assert_eq!(
+            parse_request(br#"{"type":"bt_probe"}"#),
+            Err("address がありません".into())
+        );
+        assert!(parse_request(br#"{"type":"bt_probe","address":12}"#).is_err());
+    }
+
+    #[test]
+    fn paired_is_judged_by_address() {
+        let devices = [Device {
+            address: "A1:B2:C3:D4:E5:F6".into(),
+            name: "Pixel".into(),
+        }];
+        assert!(is_paired(&devices, 0xA1B2_C3D4_E5F6));
+        assert!(!is_paired(&devices, 0xA1B2_C3D4_E5F7));
+        assert!(!is_paired(&[], 0xA1B2_C3D4_E5F6));
+    }
+
+    #[test]
+    fn bt_json_shapes() {
+        for (out, want) in [
+            (
+                Out::BtLocalResult {
+                    address: "AA:BB:CC:DD:EE:FF".into(),
+                    name: "PC".into(),
+                },
+                json!({"type": "bt_local_result", "address": "AA:BB:CC:DD:EE:FF", "name": "PC"}),
+            ),
+            (
+                Out::BtPairedResult {
+                    devices: vec![Device {
+                        address: "AA:BB:CC:DD:EE:FF".into(),
+                        name: "Pixel".into(),
+                    }],
+                },
+                json!({"type": "bt_paired_result",
+                       "devices": [{"address": "AA:BB:CC:DD:EE:FF", "name": "Pixel"}]}),
+            ),
+            (
+                Out::BtProbeResult {
+                    reachable: false,
+                    ms: 7700,
+                },
+                json!({"type": "bt_probe_result", "reachable": false, "ms": 7700}),
+            ),
+        ] {
+            assert_eq!(serde_json::to_value(&out).unwrap(), want);
+        }
+    }
+
+    #[test]
+    fn handle_bt_passes_request_and_result() {
+        let body = br#"{"type":"bt_probe","address":"a1:b2:c3:d4:e5:f6"}"#;
+        let done = Out::BtProbeResult {
+            reachable: true,
+            ms: 600,
+        };
+        let out = handle(
+            body,
+            "0.0.1",
+            |_, _| unreachable!(),
+            |req| {
+                assert_eq!(
+                    req,
+                    &BtRequest::Probe {
+                        address: 0xA1B2_C3D4_E5F6
+                    }
+                );
+                Ok(done.clone())
+            },
+        );
+        assert_eq!(out, done);
+        let out = handle(
+            body,
+            "0.0.1",
+            |_, _| unreachable!(),
+            |_| Err(NOT_PAIRED.into()),
+        );
+        assert_eq!(
+            out,
+            Out::Error {
+                message: "ペアリングされていない機器です".into()
+            }
+        );
+        // 検査で落ちたら Bluetooth に触らない
+        let out = handle(
+            br#"{"type":"bt_probe","address":"x"}"#,
+            "0.0.1",
+            |_, _| unreachable!(),
+            no_bt,
         );
         assert!(matches!(out, Out::Error { .. }));
     }

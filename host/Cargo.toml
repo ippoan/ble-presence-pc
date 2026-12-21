@@ -1,9 +1,10 @@
 # Chrome 拡張 (extension/) が native messaging で依頼 1 件ごとに起こす host。
 # BLE の呼びかけ (manufacturer data 0xFFFF "ALCQ"+nonce) を出しながら応答 ("ALCP"…) を受け、受けたものをそのまま返す。
+# 携帯の呼び出し (Classic の SDP) と、この PC のアドレス・ペアリング済みの一覧も答える。
 # 判定・閾値・署名の検算はしない (画面 = alc-app の仕事)。
 [package]
 name = "ble-presence-host"
-version = "0.0.1"
+version = "0.0.2"
 edition = "2021"
 publish = false
 
@@ -16,9 +17,14 @@ serde_json = "1"
 windows = { version = "0.62", features = [
     "Devices_Bluetooth",
     "Devices_Bluetooth_Advertisement",
+    "Devices_Bluetooth_Rfcomm",
+    "Devices_Enumeration",
     "Devices_Radios",
     "Foundation",
     "Foundation_Collections",
     "Storage_Streams",
+    "Win32_System_SystemInformation",
     "Win32_System_WinRT",
 ] }
+# 非同期の操作の型 (windows が使っているものと同じ版。windows からは再公開されていない)
+windows-future = "0.3"
