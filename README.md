@@ -8,7 +8,7 @@ alc-app の画面のボタン → この拡張 → host が BLE で呼びかけ�
 
 | フォルダ | 中身 |
 |---|---|
-| `host/` | native messaging の `ble-presence-host` (Rust)。`protocol.rs` が OS に依存しない部分 (枠・検査・組み立て・判定・JSON とテスト)、`ble_windows.rs` が WinRT の BLE |
+| `host/` | native messaging の `ble-presence-host` (Rust)。`protocol.rs` が OS に依存しない部分 (枠・検査・組み立て・判定・JSON とテスト)、`ble_windows.rs` が WinRT の BLE、`bt_windows.rs` が WinRT の Classic (携帯の呼び出し) |
 | `extension/` | Chrome 拡張 (MV3)。`alc.ippoan.org` から呼ばれ、依頼 1 件ごとに host を起こす |
 | `installer/` | per-user の MSI (管理者権限なし) |
 
@@ -37,11 +37,17 @@ Chrome を使う Windows のユーザーで行う (管理者権限は要らな�
 |---|---|
 | `{ type: "ble_status" }` | `{ ok: true, extension_version, host_version }`。host が起動できなければ `host_version: null` と `error` (日本語)。拡張の待ちは 10 秒 |
 | `{ type: "ble_ping", nonce: "<16 桁の 16 進>", seconds: <1〜60 の整数> }` | 成功 `{ ok: true, started_at: "<ISO8601>", responses: [{ t_ms, address, rssi, data }] }` / 失敗 `{ ok: false, error: "<日本語>" }`。拡張の待ちは `seconds + 10` 秒 |
+| `{ type: "bt_local" }` | この PC の Bluetooth の既定のアダプタ: `{ ok: true, address, name: "<PC の名前>" }`。拡張の待ちは 10 秒 |
+| `{ type: "bt_paired" }` | Classic でペアリング済みの機器 (近くに無くても載る): `{ ok: true, devices: [{ address, name }] }`。拡張の待ちは 10 秒 |
+| `{ type: "bt_probe", address: "AA:BB:CC:DD:EE:FF" }` | ペアリング済みの携帯を 1 回呼び出す: `{ ok: true, reachable: true \| false, ms: <整数> }`。呼び出しは 10 秒まで、拡張の待ちは 20 秒 |
 | ほかの `type` | `{ ok: false, error: "unknown" }` |
 
 - `responses` は company id `0xFFFF` の manufacturer data が `"ALCP"` で始まるものだけを受けた順に、重複も全部。
   `t_ms` は呼びかけ開始からの ms、`address` は `AA:BB:CC:DD:EE:FF`、`rssi` は dBm、`data` は company id の後ろの中身 (小文字の 16 進)
 - nonce は大文字・小文字どちらも受け、小文字にそろえて使う
+- `bt_*` の失敗も `{ ok: false, error: "<日本語>" }`。`address` は大文字で返し、受けるときは大文字・小文字どちらもよい
+- `bt_probe` は Classic の SDP の問い合わせ (キャッシュを使わない) に答えたかだけを見る。携帯が答えないのは `reachable: false`。
+  PC の Bluetooth がオフ・ペアリングされていない機器 (「ペアリングされていない機器です」) などは `ok: false`
 - 失敗の例: 「Bluetooth がオフです」「この PC には Bluetooth がありません」「この OS では使えません」「host が見つかりません。インストーラを入れてください」
 
 ### 拡張 ↔ host (native messaging `org.ippoan.ble_presence`。4 バイトの長さ + UTF-8 JSON)
@@ -52,8 +58,11 @@ Chrome を使う Windows のユーザーで行う (管理者権限は要らな�
 |---|---|
 | `{ type: "hello" }` | `{ type: "hello", version }` |
 | `{ type: "ping", nonce, seconds }` | `{ type: "ping_result", started_at, responses }` / `{ type: "error", message }` |
+| `{ type: "bt_local" }` | `{ type: "bt_local_result", address, name }` / `error` |
+| `{ type: "bt_paired" }` | `{ type: "bt_paired_result", devices }` / `error` |
+| `{ type: "bt_probe", address }` | `{ type: "bt_probe_result", reachable, ms }` / `error` |
 
-host も nonce (16 桁の 16 進)・seconds (1〜60 の整数) を検査し、外れたら `error`。ping の間に拡張が切ったら待たずに終わる。
+host も nonce (16 桁の 16 進)・seconds (1〜60 の整数)・address の形を検査し、外れたら `error`。hello 以外は、答える前に拡張が切ったら待たずに終わる。
 
 ### BLE (確定。変えない)
 
