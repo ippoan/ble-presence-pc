@@ -45,8 +45,21 @@ fn adapter() -> Result<BluetoothAdapter, String> {
         .map_err(|_| NO_BLUETOOTH.to_string())
 }
 
+/// 既定のアダプタ。PC 側の Bluetooth がオフなら Err (オフのままでは一覧の機器を読めず、呼び出しにも誰も答えない)
+fn adapter_on() -> Result<BluetoothAdapter, String> {
+    let adapter = adapter()?;
+    let radio = adapter
+        .GetRadioAsync()
+        .and_then(|op| op.join())
+        .map_err(|_| NO_BLUETOOTH.to_string())?;
+    if radio.State().map_err(failed)? != RadioState::On {
+        return Err("Bluetooth がオフです".into());
+    }
+    Ok(adapter)
+}
+
 fn local() -> BtOutcome {
-    let address = adapter()?.BluetoothAddress().map_err(failed)?;
+    let address = adapter_on()?.BluetoothAddress().map_err(failed)?;
     Ok(Out::BtLocalResult {
         address: protocol::format_address(address),
         name: computer_name().map_err(|e| format!("PC の名前を読めませんでした: {e}"))?,
@@ -71,20 +84,20 @@ fn computer_name() -> WinResult<String> {
 
 /// Classic でペアリング済みの機器 (近くに無くても載る)
 fn paired() -> Result<Vec<Device>, String> {
-    adapter()?;
+    adapter_on()?;
     let list = BluetoothDevice::GetDeviceSelectorFromPairingState(true)
         .and_then(|aqs| DeviceInformation::FindAllAsyncAqsFilter(&aqs))
         .and_then(|op| op.join())
         .map_err(failed)?;
     let mut devices = Vec::new();
     for i in 0..list.Size().map_err(failed)? {
-        // 1 台読めなくても、ほかの機器は返す
-        match list.GetAt(i).and_then(|info| device(&info)) {
-            Ok(d) => devices.push(d),
-            Err(e) => eprintln!("ble-presence-host: ペアリング済みの機器を読めません: {e}"),
+        let read = list.GetAt(i).and_then(|info| device(&info));
+        if let Err(e) = &read {
+            eprintln!("ble-presence-host: ペアリング済みの機器を読めません: {e}");
         }
+        devices.push(read.map_err(|e| e.to_string()));
     }
-    Ok(devices)
+    protocol::readable_devices(devices)
 }
 
 fn device(info: &DeviceInformation) -> WinResult<Device> {
@@ -98,14 +111,7 @@ fn device(info: &DeviceInformation) -> WinResult<Device> {
 }
 
 fn probe(address: u64) -> BtOutcome {
-    // PC 側の Bluetooth がオフなのを「携帯が居ない」と取り違えない
-    let radio = adapter()?
-        .GetRadioAsync()
-        .and_then(|op| op.join())
-        .map_err(|_| NO_BLUETOOTH.to_string())?;
-    if radio.State().map_err(failed)? != RadioState::On {
-        return Err("Bluetooth がオフです".into());
-    }
+    // PC 側の Bluetooth がオフなのは paired が Err にする (「携帯が居ない」と取り違えない)
     if !protocol::is_paired(&paired()?, address) {
         return Err(NOT_PAIRED.into());
     }

@@ -4,7 +4,7 @@
 # 判定・閾値・署名の検算はしない (画面 = alc-app の仕事)。
 [package]
 name = "ble-presence-host"
-version = "0.0.3"
+version = "0.0.4"
 edition = "2021"
 publish = false
 
