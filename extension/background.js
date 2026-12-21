@@ -5,7 +5,7 @@
 //   画面 → { type: 'ble_ping', nonce, seconds }        → { ok: true, started_at, responses } | { ok: false, error }
 //   画面 → { type: 'bt_local' }                       → { ok: true, address, name } | { ok: false, error }
 //   画面 → { type: 'bt_paired' }                      → { ok: true, devices: [{ address, name }] } | { ok: false, error }
-//   画面 → { type: 'bt_probe', address }              → { ok: true, reachable, ms } | { ok: false, error }
+//   画面 → { type: 'bt_probe', address }              → { ok: true, reachable, ms, services } | { ok: false, error }
 //   画面 → ほかの type                                 → { ok: false, error: 'unknown' }
 //   alc.ippoan.org 以外から → 答えない
 //
@@ -95,7 +95,7 @@ async function btProbe(address) {
   if (typeof address !== 'string' || !/^[0-9a-fA-F]{2}(:[0-9a-fA-F]{2}){5}$/.test(address)) {
     return { ok: false, error: 'address は AA:BB:CC:DD:EE:FF の形で指定してください' };
   }
-  return bt({ type: 'bt_probe', address: address.toUpperCase() }, BT_PROBE_TIMEOUT_MS, ({ reachable, ms }) => ({ reachable, ms }));
+  return bt({ type: 'bt_probe', address: address.toUpperCase() }, BT_PROBE_TIMEOUT_MS, ({ reachable, ms, services }) => ({ reachable, ms, services }));
 }
 
 chrome.runtime.onMessageExternal.addListener((msg, sender, sendResponse) => {

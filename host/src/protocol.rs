@@ -66,6 +66,8 @@ pub enum Out {
     BtProbeResult {
         reachable: bool,
         ms: u64,
+        /// 見つかったサービスの件数 (切り分け用)。読めなければ null
+        services: Option<u32>,
     },
     Error {
         message: String,
@@ -226,6 +228,12 @@ pub fn parse_address(s: &str) -> Result<u64, String> {
 pub fn is_paired(devices: &[Device], address: u64) -> bool {
     let address = format_address(address);
     devices.iter().any(|d| d.address == address)
+}
+
+/// 携帯が呼び出しに答えたか。WinRT は相手が答えなくても Success・0 件で返すので、Success かつ 1 件以上だけを応答とする。
+/// `services` は件数 (読めなければ None)
+pub fn is_reachable(success: bool, services: Option<u32>) -> bool {
+    success && services.is_some_and(|n| n > 0)
 }
 
 /// 小文字の 16 進
@@ -646,6 +654,18 @@ mod tests {
     }
 
     #[test]
+    fn reachable_needs_success_and_services() {
+        assert!(is_reachable(true, Some(7)));
+        assert!(is_reachable(true, Some(1)));
+        // 携帯の Bluetooth がオフでも WinRT は Success・0 件を返す
+        assert!(!is_reachable(true, Some(0)));
+        assert!(!is_reachable(true, None));
+        assert!(!is_reachable(false, Some(7)));
+        assert!(!is_reachable(false, Some(0)));
+        assert!(!is_reachable(false, None));
+    }
+
+    #[test]
     fn bt_json_shapes() {
         for (out, want) in [
             (
@@ -669,8 +689,17 @@ mod tests {
                 Out::BtProbeResult {
                     reachable: false,
                     ms: 7700,
+                    services: Some(0),
                 },
-                json!({"type": "bt_probe_result", "reachable": false, "ms": 7700}),
+                json!({"type": "bt_probe_result", "reachable": false, "ms": 7700, "services": 0}),
+            ),
+            (
+                Out::BtProbeResult {
+                    reachable: false,
+                    ms: 10_000,
+                    services: None,
+                },
+                json!({"type": "bt_probe_result", "reachable": false, "ms": 10_000, "services": null}),
             ),
         ] {
             assert_eq!(serde_json::to_value(&out).unwrap(), want);
@@ -683,6 +712,7 @@ mod tests {
         let done = Out::BtProbeResult {
             reachable: true,
             ms: 600,
+            services: Some(7),
         };
         let out = handle(
             body,

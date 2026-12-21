@@ -1,5 +1,7 @@
 //! Windows (10 以降) の Classic の Bluetooth: この PC のアダプタ・ペアリング済みの一覧・携帯の呼び出し。
-//! 呼び出しは SDP の問い合わせ (`GetRfcommServicesWithCacheModeAsync(Uncached)`) で、電波で答えたときだけ成功する。
+//! 呼び出しは SDP の問い合わせ (`GetRfcommServicesWithCacheModeAsync(Uncached)`) で見る。
+//! ★ 相手が答えなくても `Error=Success`・`Services` 0 件で返る (実測: 携帯の Bluetooth オフで 3 回とも約 5.2 秒)。
+//! 居るときは Success かつ 7 件だったので、Success かつ 1 件以上だけを応答とする (`protocol::is_reachable`)。
 //! `FromBluetoothAddressAsync` はキャッシュから返るだけなので、応答の有無には使わない。
 //! LE の `GetGattServicesAsync(Uncached)` は携帯が近くにあっても失敗する (実測) ので使わない。
 
@@ -108,36 +110,48 @@ fn probe(address: u64) -> BtOutcome {
         return Err(NOT_PAIRED.into());
     }
     let start = Instant::now();
-    let reachable = call(address, start + PROBE_LIMIT)?;
+    let (reachable, services) = call(address, start + PROBE_LIMIT)?;
     Ok(Out::BtProbeResult {
         reachable,
         ms: start.elapsed().as_millis() as u64,
+        services,
     })
 }
 
-/// 携帯を呼び出す。答えたら true、答えない・時間切れは false、PC の設定で止められていれば Err
-fn call(address: u64, until: Instant) -> Result<bool, String> {
-    let error = BluetoothDevice::FromBluetoothAddressAsync(address)
+/// 携帯を呼び出す。(応答したか, 見つかったサービスの件数)。件数は時間切れ・失敗で読めなければ None。
+/// PC の設定で止められていれば Err
+fn call(address: u64, until: Instant) -> Result<(bool, Option<u32>), String> {
+    let result = BluetoothDevice::FromBluetoothAddressAsync(address)
         .and_then(|op| wait(&op, until))
         .and_then(|device| match device {
             Some(d) => d
                 .GetRfcommServicesWithCacheModeAsync(BluetoothCacheMode::Uncached)
                 .and_then(|op| wait(&op, until)),
             None => Ok(None),
-        })
-        .and_then(|result| result.map(|r| r.Error()).transpose());
-    match error {
-        Ok(Some(BluetoothError::Success)) => Ok(true),
-        Ok(Some(
-            BluetoothError::DisabledByPolicy
-            | BluetoothError::DisabledByUser
-            | BluetoothError::ConsentRequired,
-        )) => Err("Windows の設定で Bluetooth の利用が許可されていません".into()),
+        });
+    let result = match result {
+        Ok(Some(r)) => r,
         other => {
             eprintln!("ble-presence-host: 応答がありません: {other:?}");
-            Ok(false)
+            return Ok((false, None));
         }
+    };
+    let error = result.Error();
+    if matches!(
+        error,
+        Ok(BluetoothError::DisabledByPolicy
+            | BluetoothError::DisabledByUser
+            | BluetoothError::ConsentRequired)
+    ) {
+        return Err("Windows の設定で Bluetooth の利用が許可されていません".into());
     }
+    let services = result.Services().and_then(|list| list.Size());
+    let success = matches!(error, Ok(BluetoothError::Success));
+    let reachable = protocol::is_reachable(success, services.as_ref().ok().copied());
+    if !reachable {
+        eprintln!("ble-presence-host: 応答がありません: {error:?} サービス {services:?}");
+    }
+    Ok((reachable, services.ok()))
 }
 
 /// 非同期の操作を `until` まで待つ。時間切れは None (操作はプロセスの終わりで OS が片付ける)

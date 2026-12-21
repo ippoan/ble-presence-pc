@@ -39,7 +39,7 @@ Chrome を使う Windows のユーザーで行う (管理者権限は要らな�
 | `{ type: "ble_ping", nonce: "<16 桁の 16 進>", seconds: <1〜60 の整数> }` | 成功 `{ ok: true, started_at: "<ISO8601>", responses: [{ t_ms, address, rssi, data }] }` / 失敗 `{ ok: false, error: "<日本語>" }`。拡張の待ちは `seconds + 10` 秒 |
 | `{ type: "bt_local" }` | この PC の Bluetooth の既定のアダプタ: `{ ok: true, address, name: "<PC の名前>" }`。拡張の待ちは 10 秒 |
 | `{ type: "bt_paired" }` | Classic でペアリング済みの機器 (近くに無くても載る): `{ ok: true, devices: [{ address, name }] }`。拡張の待ちは 10 秒 |
-| `{ type: "bt_probe", address: "AA:BB:CC:DD:EE:FF" }` | ペアリング済みの携帯を 1 回呼び出す: `{ ok: true, reachable: true \| false, ms: <整数> }`。呼び出しは 10 秒まで、拡張の待ちは 20 秒 |
+| `{ type: "bt_probe", address: "AA:BB:CC:DD:EE:FF" }` | ペアリング済みの携帯を 1 回呼び出す: `{ ok: true, reachable: true \| false, ms: <整数>, services: <件数> }`。呼び出しは 10 秒まで、拡張の待ちは 20 秒 |
 | ほかの `type` | `{ ok: false, error: "unknown" }` |
 
 - `responses` は company id `0xFFFF` の manufacturer data が `"ALCP"` で始まるものだけを受けた順に、重複も全部。
@@ -47,6 +47,7 @@ Chrome を使う Windows のユーザーで行う (管理者権限は要らな�
 - nonce は大文字・小文字どちらも受け、小文字にそろえて使う
 - `bt_*` の失敗も `{ ok: false, error: "<日本語>" }`。`address` は大文字で返し、受けるときは大文字・小文字どちらもよい
 - `bt_probe` は Classic の SDP の問い合わせ (キャッシュを使わない) に答えたかだけを見る。携帯が答えないのは `reachable: false`。
+  Windows は携帯が答えなくても「成功・サービス 0 件」を返すので、1 件以上見つかったときだけ `true`。`services` はその件数 (切り分け用。時間切れなどで読めなければ `null`)
   PC の Bluetooth がオフ・ペアリングされていない機器 (「ペアリングされていない機器です」) などは `ok: false`
 - 失敗の例: 「Bluetooth がオフです」「この PC には Bluetooth がありません」「この OS では使えません」「host が見つかりません。インストーラを入れてください」
 
@@ -60,7 +61,7 @@ Chrome を使う Windows のユーザーで行う (管理者権限は要らな�
 | `{ type: "ping", nonce, seconds }` | `{ type: "ping_result", started_at, responses }` / `{ type: "error", message }` |
 | `{ type: "bt_local" }` | `{ type: "bt_local_result", address, name }` / `error` |
 | `{ type: "bt_paired" }` | `{ type: "bt_paired_result", devices }` / `error` |
-| `{ type: "bt_probe", address }` | `{ type: "bt_probe_result", reachable, ms }` / `error` |
+| `{ type: "bt_probe", address }` | `{ type: "bt_probe_result", reachable, ms, services }` / `error` |
 
 host も nonce (16 桁の 16 進)・seconds (1〜60 の整数)・address の形を検査し、外れたら `error`。hello 以外は、答える前に拡張が切ったら待たずに終わる。
 
