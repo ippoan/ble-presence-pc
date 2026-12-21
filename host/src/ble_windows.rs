@@ -22,23 +22,6 @@ use windows::Win32::System::WinRT::{RoInitialize, RO_INIT_MULTITHREADED};
 use crate::protocol::{self, PingOutcome, Response, COMPANY_ID};
 
 const NO_BLUETOOTH: &str = "この PC には Bluetooth がありません";
-/// 呼びかけと受信を始め、`until` まで (途中で止まったらそこまで) 待つ
-fn drive(
-    publisher: &BluetoothLEAdvertisementPublisher,
-    watcher: &BluetoothLEAdvertisementWatcher,
-    until: Instant,
-) -> Result<(), String> {
-    w(publisher.Start())?;
-    w(watcher.Start())?;
-    while Instant::now() < until && aborted(publisher, watcher).is_none() {
-        thread::sleep(POLL.min(until.saturating_duration_since(Instant::now())));
-    }
-    match aborted(publisher, watcher) {
-        Some(message) => Err(message.to_string()),
-        None => Ok(()),
-    }
-}
-
 /// 途中で止まったかを見る間隔
 const POLL: Duration = Duration::from_millis(100);
 
