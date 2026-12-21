@@ -1,0 +1,19 @@
+{
+  "manifest_version": 3,
+  "name": "ble-presence スマホの近接確認",
+  "version": "0.0.1",
+  "description": "alc.ippoan.org の画面から頼まれたときだけ、この PC の Bluetooth で本人のスマホに呼びかけて応答をそのまま返す。中身は native messaging の ble-presence-host (Rust)",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAppBn9dyTZNfPURqp5OSDkKYzsPQcZjYdFBSW8k85EFCgYeoe5W0V16cdEj/TYP2TNXClebDXJ6KpVF5GjYJEdZ1QPtB2/AOihsyCacR08wKdMuRgrIAzD+v18db/OjNXgUnoLJdNaDa0sg49AmEsISHMS0NphLDEZE3k2cNPTkjMn5Nppc6V1ybktEgESXB/WkR09dshThRWnYIIkjWbk7DHRQ4RdAsCKuwcTre6bPfVAy5sXRZOau+EvmU+zcQQK04+wW/iwwKqNI1WXuPUFh7nuEbwaaYaV1kA3YnqOQ4F3RKJ7AIrn10x1SnN2u1yByV8brLsDzA+wzuy+caiBQIDAQAB",
+  "permissions": [
+    "nativeMessaging"
+  ],
+  "externally_connectable": {
+    "matches": [
+      "https://alc.ippoan.org/*"
+    ]
+  },
+  "background": {
+    "service_worker": "background.js"
+  }
+}

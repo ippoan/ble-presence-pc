@@ -1,0 +1,99 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  個人の Windows PC に ble-presence を入れる MSI (installer/build-msi.ps1 が wix 5.0.2 で作る。管理者権限は要らない)。
+    %LOCALAPPDATA%\ble-presence\ble-presence-host.exe                 host
+    %LOCALAPPDATA%\ble-presence\org.ippoan.ble_presence.json          native messaging の manifest (BOM なし。path は隣の exe への相対)
+    %LOCALAPPDATA%\ble-presence\extension\                            拡張 (chrome://extensions で 1 回だけ読み込む)
+    HKCU\Software\Google\Chrome\NativeMessagingHosts\org.ippoan.ble_presence = manifest の場所
+
+  手本は alc-cam の scripts/alc-cam.wxs (自己更新は無いので NeverOverwrite は持ち込まない)。
+  perUser の部品の KeyPath は HKCU の値 (LocalAppData のファイルは KeyPath にできない)。
+  アンインストールでは util:RemoveFolderEx でフォルダごと消す (host.log も)。
+-->
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs" xmlns:util="http://wixtoolset.org/schemas/v4/wxs/util">
+  <Package Name="ble-presence スマホの近接確認" Manufacturer="ippoan" Version="$(var.Version)" UpgradeCode="7CD478AD-2AFF-41E8-A6AA-8C31CF6948E7"
+           Scope="perUser" Language="1041" Codepage="932">
+    <SummaryInformation Codepage="932" Description="ble-presence (host と Chrome 拡張)" />
+    <MediaTemplate EmbedCab="yes" />
+    <MajorUpgrade DowngradeErrorMessage="新しい版の ble-presence が入っています。この MSI では入れられません。" />
+
+    <Property Id="ARPNOREPAIR" Value="1" />
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <!-- アンインストールで消すフォルダ (RemoveFolderEx は CostInitialize より前に読むので、入れたときの値から引く) -->
+    <Property Id="BLEPRESENCEDIR">
+      <RegistrySearch Id="BlePresenceDir" Root="HKCU" Key="Software\ippoan\ble-presence" Name="InstallDir" Type="raw" />
+    </Property>
+
+    <StandardDirectory Id="LocalAppDataFolder">
+      <Directory Id="INSTALLFOLDER" Name="ble-presence" />
+    </StandardDirectory>
+
+    <Feature Id="Main">
+      <ComponentRef Id="Registration" />
+      <ComponentRef Id="HostExe" />
+      <ComponentGroupRef Id="Extension" />
+    </Feature>
+
+    <Component Id="Registration" Directory="INSTALLFOLDER" Guid="86A59311-CDA5-4E92-9A59-471D6218935E">
+      <File Id="HostManifest" Source="$(var.HostManifest)" Name="org.ippoan.ble_presence.json" />
+      <RegistryKey Root="HKCU" Key="Software\Google\Chrome\NativeMessagingHosts\org.ippoan.ble_presence" ForceDeleteOnUninstall="yes">
+        <RegistryValue Type="string" Value="[#HostManifest]" KeyPath="yes" />
+      </RegistryKey>
+      <RegistryKey Root="HKCU" Key="Software\ippoan\ble-presence" ForceDeleteOnUninstall="yes">
+        <RegistryValue Name="InstallDir" Type="string" Value="[INSTALLFOLDER]" />
+      </RegistryKey>
+      <RemoveFolder Id="RemoveInstallFolder" On="uninstall" />
+      <util:RemoveFolderEx Id="RemoveAll" On="uninstall" Property="BLEPRESENCEDIR" />
+    </Component>
+
+    <Component Id="HostExe" Directory="INSTALLFOLDER" Guid="6DA92DC5-262F-482D-8341-878B25318536">
+      <File Id="HostExe" Source="$(var.HostExe)" Name="ble-presence-host.exe" />
+      <RegistryValue Root="HKCU" Key="Software\ippoan\ble-presence\Installed" Name="host" Type="integer" Value="1" KeyPath="yes" />
+    </Component>
+
+    <!-- 入れ終わりの画面: 拡張の読み込み手順と拡張のフォルダ (選んでコピーできる)。[完了] でそのフォルダを開く -->
+    <SetProperty Id="BLEPRESENCE_EXTDIR" After="CostFinalize" Sequence="ui" Value="[INSTALLFOLDER]extension" />
+    <Property Id="WixShellExecTarget" Value="[INSTALLFOLDER]extension" />
+    <Property Id="BLEPRESENCE_OPENFOLDER" Value="1" />
+    <CustomAction Id="OpenExtFolder" BinaryRef="Wix4UtilCA_X64" DllEntry="WixShellExec" Impersonate="yes" Return="ignore" />
+    <UI Id="BlePresenceUI">
+      <TextStyle Id="WixUI_Font_Normal" FaceName="Tahoma" Size="8" />
+      <TextStyle Id="WixUI_Font_Bigger" FaceName="Tahoma" Size="12" />
+      <TextStyle Id="WixUI_Font_Title" FaceName="Tahoma" Size="9" Bold="yes" />
+      <Property Id="DefaultUIFont" Value="WixUI_Font_Normal" />
+      <DialogRef Id="ErrorDlg" />
+      <DialogRef Id="FatalError" />
+      <DialogRef Id="FilesInUse" />
+      <DialogRef Id="MsiRMFilesInUse" />
+      <DialogRef Id="PrepareDlg" />
+      <DialogRef Id="ProgressDlg" />
+      <DialogRef Id="ResumeDlg" />
+      <DialogRef Id="UserExit" />
+      <DialogRef Id="WelcomeDlg" />
+      <Publish Dialog="WelcomeDlg" Control="Next" Event="EndDialog" Value="Return" Order="2" />
+
+      <Dialog Id="BlePresenceExitDlg" Width="370" Height="270" Title="[ProductName] セットアップ">
+        <Control Id="Banner" Type="Bitmap" X="0" Y="0" Width="370" Height="44" TabSkip="no" Text="WixUI_Bmp_Banner" />
+        <Control Id="Title" Type="Text" X="15" Y="6" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="{\WixUI_Font_Title}ble-presence を入れました" />
+        <Control Id="Description" Type="Text" X="25" Y="23" Width="280" Height="15" Transparent="yes" NoPrefix="yes" Text="最後に Chrome で拡張を 1 回だけ読み込みます" />
+        <Control Id="BannerLine" Type="Line" X="0" Y="44" Width="370" Height="0" />
+        <Control Id="Steps" Type="Text" X="20" Y="51" Width="330" Height="104" NoPrefix="yes"
+                 Text="1. Chrome で chrome://extensions を開き、右上の「デベロッパー モード」を ON にする&#13;&#10;2. 下の「フォルダを開く」を ON のまま [\[]完了[\]] を押すと拡張のフォルダが開くので、そのフォルダ (extension) を chrome://extensions の画面へドラッグ&amp;ドロップする&#13;&#10;　または「パッケージ化されていない拡張機能を読み込む」で下のフォルダを選ぶ (欄の文字は選んでコピーできる)&#13;&#10;3. 拡張の ID が lianbigglihkamponggnblemkpjfdomp であること" />
+        <Control Id="ExtDirLabel" Type="Text" X="20" Y="156" Width="330" Height="12" NoPrefix="yes" Text="拡張のフォルダ:" />
+        <Control Id="ExtDir" Type="Edit" X="20" Y="169" Width="330" Height="18" Property="BLEPRESENCE_EXTDIR" Sunken="yes" />
+        <Control Id="OpenFolder" Type="CheckBox" X="20" Y="196" Width="330" Height="17" Property="BLEPRESENCE_OPENFOLDER" CheckBoxValue="1" Text="[\[]完了[\]] でこのフォルダを開く" />
+        <Control Id="BottomLine" Type="Line" X="0" Y="234" Width="370" Height="0" />
+        <Control Id="Back" Type="PushButton" X="180" Y="243" Width="56" Height="17" Disabled="yes" Text="!(loc.WixUIBack)" />
+        <Control Id="Finish" Type="PushButton" X="236" Y="243" Width="56" Height="17" Default="yes" Cancel="yes" Text="!(loc.WixUIFinish)">
+          <Publish Event="DoAction" Value="OpenExtFolder" Condition="BLEPRESENCE_OPENFOLDER = 1" Order="1" />
+          <Publish Event="EndDialog" Value="Return" Order="2" />
+        </Control>
+        <Control Id="Cancel" Type="PushButton" X="304" Y="243" Width="56" Height="17" Disabled="yes" Text="!(loc.WixUICancel)" />
+      </Dialog>
+      <InstallUISequence>
+        <Show Dialog="BlePresenceExitDlg" OnExit="success" />
+      </InstallUISequence>
+    </UI>
+    <UIRef Id="WixUI_Common" />
+  </Package>
+</Wix>
