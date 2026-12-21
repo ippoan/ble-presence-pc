@@ -1,0 +1,126 @@
+# push (全 branch)・PR: host の検査 (Linux と Windows) と拡張のテスト、Windows 向けの host・MSI・拡張 zip を artifact に。
+# タグ v* では、それを Release に付ける (contents: write はその job だけ)。
+name: CI
+
+on:
+  push:
+    branches: ['**']
+    tags: ['v*']
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # host と拡張の版は揃えて上げる。タグのときはタグとも揃っていること
+      - name: 版の揃い
+        run: |
+          host=$(sed -n 's/^version = "\(.*\)"$/\1/p' host/Cargo.toml | head -1)
+          ext=$(node -p "require('./extension/manifest.json').version")
+          echo "host=$host extension=$ext"
+          if [ "$host" != "$ext" ]; then echo "::error::host/Cargo.toml ($host) と extension/manifest.json ($ext) の版が違います"; exit 1; fi
+          if [[ "$GITHUB_REF" == refs/tags/v* && "v$host" != "$GITHUB_REF_NAME" ]]; then echo "::error::タグ $GITHUB_REF_NAME と版 $host が違います"; exit 1; fi
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: node --test 'extension/test/*.test.mjs'
+
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      # 日本語を含む .ps1 は BOM が無いと Windows PowerShell 5.1 が Shift_JIS で読んで壊れる
+      - name: PowerShell の構文と BOM
+        shell: pwsh
+        run: |
+          $bad = 0
+          foreach ($f in git ls-files '*.ps1') {
+            $b = [IO.File]::ReadAllBytes($f)
+            if ($b.Length -lt 3 -or $b[0] -ne 0xEF -or $b[1] -ne 0xBB -or $b[2] -ne 0xBF) { Write-Host "::error file=$f::UTF-8 BOM がありません"; $bad++ }
+            $errs = $null
+            [void][System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path $f), [ref]$null, [ref]$errs)
+            foreach ($e in $errs) { Write-Host "::error file=$f,line=$($e.Extent.StartLineNumber)::$($e.Message)"; $bad++ }
+          }
+          if ($bad) { exit 1 }
+      - uses: Swatinem/rust-cache@v2
+      # Windows の BLE (ble_windows.rs) は Linux の CI では組まれないので、ここで検査する
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test
+      - run: cargo build --release
+      # MSI は WiX 5.0.2 に固定 (v6 以降は OSMF の EULA の受諾が要り、無いと WIX7015 で止まる)
+      - name: WiX 5.0.2
+        shell: pwsh
+        run: |
+          dotnet tool install --global wix --version 5.0.2
+          "$env:USERPROFILE\.dotnet\tools" >> $env:GITHUB_PATH
+          & "$env:USERPROFILE\.dotnet\tools\wix.exe" extension add -g WixToolset.UI.wixext/5.0.2 WixToolset.Util.wixext/5.0.2
+      # 拡張はテストを除いて dist/extension に写し、zip と MSI の両方に使う
+      - name: MSI と拡張の zip
+        shell: pwsh
+        run: |
+          $ver = (Get-Content -Raw extension/manifest.json | ConvertFrom-Json).version
+          New-Item -ItemType Directory -Force -Path dist/extension | Out-Null
+          Copy-Item -Recurse -Path extension/* -Destination dist/extension -Exclude test
+          Remove-Item -Recurse -Force -Path dist/extension/test -ErrorAction SilentlyContinue
+          Compress-Archive -Path dist/extension/* -DestinationPath dist/ble-presence-extension.zip -Force
+          ./installer/build-msi.ps1 -Version $ver -Exe target/release/ble-presence-host.exe -Extension dist/extension -Out dist/ble-presence-host.msi
+          Get-ChildItem -Recurse dist | Select-Object FullName, Length | Format-Table -AutoSize | Out-String -Width 300 | Write-Host
+      # runner のユーザーに入れて、置き場所・登録・manifest の中身を確かめ、外して消えることを確かめる
+      - name: MSI の検査
+        shell: pwsh
+        run: |
+          $dir = Join-Path $env:LOCALAPPDATA 'ble-presence'
+          $key = 'HKCU:\Software\Google\Chrome\NativeMessagingHosts\org.ippoan.ble_presence'
+          $p = Start-Process msiexec -ArgumentList '/i', (Resolve-Path dist/ble-presence-host.msi).Path, '/qn', '/l*v', 'install.log' -Wait -PassThru
+          if ($p.ExitCode) { Get-Content install.log -Tail 80; throw "msiexec /i が失敗しました ($($p.ExitCode))" }
+          foreach ($f in 'ble-presence-host.exe', 'org.ippoan.ble_presence.json', 'extension\manifest.json', 'extension\background.js') {
+            if (-not (Test-Path (Join-Path $dir $f))) { throw "$f がありません" }
+          }
+          if (Test-Path (Join-Path $dir 'extension\test')) { throw '拡張のテストが入っています' }
+          $reg = (Get-ItemProperty $key).'(default)'
+          if ($reg -ne (Join-Path $dir 'org.ippoan.ble_presence.json')) { throw "登録の値が違います: $reg" }
+          $m = Get-Content -Raw (Join-Path $dir 'org.ippoan.ble_presence.json') | ConvertFrom-Json
+          if ($m.allowed_origins -ne 'chrome-extension://lianbigglihkamponggnblemkpjfdomp/' -or $m.path -ne 'ble-presence-host.exe') { throw "host の manifest が違います: $($m | ConvertTo-Json)" }
+          # 入れた host が hello に答えること (native messaging の枠: 4 バイトの長さ + JSON)
+          $exe = Join-Path $dir 'ble-presence-host.exe'
+          $body = [Text.Encoding]::UTF8.GetBytes('{"type":"hello"}')
+          $psi = [Diagnostics.ProcessStartInfo]::new($exe)
+          $psi.RedirectStandardInput = $true; $psi.RedirectStandardOutput = $true; $psi.UseShellExecute = $false
+          $h = [Diagnostics.Process]::Start($psi)
+          $h.StandardInput.BaseStream.Write([BitConverter]::GetBytes([uint32]$body.Length), 0, 4)
+          $h.StandardInput.BaseStream.Write($body, 0, $body.Length)
+          $h.StandardInput.Close()
+          $ms = [IO.MemoryStream]::new(); $h.StandardOutput.BaseStream.CopyTo($ms); $h.WaitForExit()
+          $out = [Text.Encoding]::UTF8.GetString($ms.ToArray(), 4, $ms.Length - 4)
+          Write-Host "hello -> $out"
+          if (($out | ConvertFrom-Json).type -ne 'hello') { throw "hello に答えません: $out" }
+          $p = Start-Process msiexec -ArgumentList '/x', (Resolve-Path dist/ble-presence-host.msi).Path, '/qn', '/l*v', 'uninstall.log' -Wait -PassThru
+          if ($p.ExitCode) { Get-Content uninstall.log -Tail 80; throw "msiexec /x が失敗しました ($($p.ExitCode))" }
+          if (Test-Path $dir) { throw "外した後も $dir が残っています" }
+          if (Test-Path $key) { throw '外した後も登録が残っています' }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ble-presence-windows
+          path: |
+            dist/ble-presence-host.msi
+            dist/ble-presence-extension.zip
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [linux, windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: ble-presence-windows
+          path: dist
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist/ble-presence-host.msi dist/ble-presence-extension.zip -R "$GITHUB_REPOSITORY" --generate-notes

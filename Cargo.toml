@@ -1,0 +1,13 @@
+# ble-presence-pc: 個人の Windows PC で「本人のスマホが近くにあるか」を BLE で確かめる (ippoan/alc-app#1228)。
+#   host/        native messaging の ble-presence-host (呼びかけを出して応答を受け、そのまま返す。判定はしない)
+#   extension/   alc.ippoan.org の画面から呼ばれる Chrome 拡張 (host を 1 回ずつ起こす)
+#   installer/   per-user の MSI (host・登録・拡張のフォルダ)
+[workspace]
+members = ["host"]
+resolver = "2"
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+strip = true
